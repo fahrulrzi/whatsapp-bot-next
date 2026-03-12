@@ -1,6 +1,10 @@
 import type { NextApiRequest, NextApiResponse } from "next";
 import { createClient } from "@supabase/supabase-js";
-import { S3Client, GetObjectCommand } from "@aws-sdk/client-s3";
+import {
+  S3Client,
+  GetObjectCommand,
+  PutObjectCommand,
+} from "@aws-sdk/client-s3";
 // Pakai require karena midtrans-client gak punya tipe TS bawaan
 import midtransClient from "midtrans-client";
 
@@ -29,6 +33,8 @@ const snap = new midtransClient.Snap({
 interface WebhookBody {
   from: string;
   pesan: string;
+  media?: string;
+  mediaType?: string;
 }
 
 export default async function handler(
@@ -37,7 +43,9 @@ export default async function handler(
 ) {
   if (req.method !== "POST") return res.status(405).end();
 
-  const { from, pesan } = req.body as WebhookBody;
+  const { from, pesan, media, mediaType } = req.body as WebhookBody;
+  const ADMIN_NUMBER1 = process.env.ADMIN_NUMBER1;
+  const ADMIN_NUMBER2 = process.env.ADMIN_NUMBER2;
 
   // Kalau body kosong, langsung return biar gak error
   if (!from || !pesan) return res.status(400).json({ error: "Bad Request" });
@@ -63,7 +71,61 @@ export default async function handler(
       if (pesan === "halo" || pesan === "p") {
         return res.status(200).json({
           action: "reply_text",
-          text: `🎉 Selamat datang! Lo dapet 3 KOIN GRATIS buat nyobain bot ini.\n\nKetik nama stiker untuk ambil. Ketik /topup kalau koin habis.`,
+          text: `🎉 Selamat datang! Lo dapet 3 KOIN GRATIS buat nyobain bot ini.\n\nKetik /help buat ngecek daftar perintah.`,
+        });
+      }
+    }
+
+    // ! only admin
+    if (pesan.startsWith("/add ")) {
+      // Validasi Keamanan: Cek apakah nomor ini adalah Admin
+      if (noWa !== ADMIN_NUMBER1 || noWa !== ADMIN_NUMBER2) {
+        return res.status(200).json({
+          action: "reply_text",
+          text: "⛔ Akses Ditolak: Fitur ini cuma buat Owner bot!",
+        });
+      }
+
+      const keyword = pesan.replace("/add ", "").trim();
+
+      if (!media || mediaType !== "image/webp") {
+        return res.status(200).json({
+          action: "reply_text",
+          text: "❌ Bos, lu harus nge-reply sebuah *Stiker* pake command /add <nama>.",
+        });
+      }
+
+      try {
+        // A. Upload file stiker dari Railway ke Cloudflare R2
+        const filename = `stiker-${Date.now()}.webp`;
+        const buffer = Buffer.from(media, "base64");
+
+        await s3.send(
+          new PutObjectCommand({
+            Bucket: process.env.R2_BUCKET_NAME!,
+            Key: filename,
+            Body: buffer,
+            ContentType: "image/webp",
+          }),
+        );
+
+        // B. Simpan ke database Supabase
+        await supabase
+          .from("stickers")
+          .upsert(
+            { keyword: keyword, filename: filename },
+            { onConflict: "keyword" },
+          );
+
+        return res.status(200).json({
+          action: "reply_text",
+          text: `✅ Berhasil Boss! Stiker tersimpan di Cloud dengan nama: *!${keyword}*`,
+        });
+      } catch (e) {
+        console.error(e);
+        return res.status(200).json({
+          action: "reply_text",
+          text: "❌ Gagal nyimpen stiker ke Cloudflare/Supabase.",
         });
       }
     }
@@ -117,7 +179,7 @@ export default async function handler(
 
     // 5. FITUR PANGGIL STIKER (MENGGUNAKAN PREFIX !)
     if (pesan.startsWith("!")) {
-      const keyword = pesan.substring(1).trim(); // Menghilangkan tanda ! dan spasi
+      const keyword = pesan.substring(1).trim();
 
       const { data: sticker } = await supabase
         .from("stickers")
@@ -129,17 +191,15 @@ export default async function handler(
         if (user.coin <= 0) {
           return res.status(200).json({
             action: "reply_text",
-            text: `❌ Koin lo habis, ngab! Sisa koin: 0.\nKetik /topup buat isi ulang dan dapetin stiker lagi.`,
+            text: `❌ Koin habis, ngab! Ketik /topup buat dapetin koin lagi.`,
           });
         }
 
-        // Potong koin
         await supabase
           .from("users")
           .update({ coin: user.coin - 1 })
           .eq("no_wa", noWa);
 
-        // Ambil file dari R2 Cloudflare
         const r2Res = await s3.send(
           new GetObjectCommand({
             Bucket: process.env.R2_BUCKET_NAME!,
@@ -151,23 +211,61 @@ export default async function handler(
 
         const base64Data = Buffer.from(byteArray).toString("base64");
 
-        return res.status(200).json({
-          action: "send_sticker",
-          base64: base64Data,
-        });
+        return res
+          .status(200)
+          .json({ action: "send_sticker", base64: base64Data });
       } else {
         return res.status(200).json({
           action: "reply_text",
-          text: `❌ Stiker "!${keyword}" nggak ketemu di database. Ketik /list buat ngecek.`,
+          text: `❌ Stiker "!${keyword}" belum ada di database.`,
         });
       }
+    }
+
+    // 6. FITUR BUAT STIKER WA
+    // 1. FITUR AUTO-MAKE STIKER (Buat Semua Orang - Potong Koin)
+    if (pesan === "/stiker") {
+      if (!media) {
+        return res.status(200).json({
+          action: "reply_text",
+          text: "❌ Kirim gambar/GIF dengan caption /stiker, atau reply gambarnya.",
+        });
+      }
+
+      // VALIDASI: Cuma boleh gambar (jpeg/png/webp) atau GIF (WA mendeteksi GIF sebagai video/mp4)
+      if (!mediaType?.includes("image/") && mediaType !== "video/mp4") {
+        return res.status(200).json({
+          action: "reply_text",
+          text: "❌ Keamanan: Cuma bisa bikin stiker dari Gambar atau GIF doang, ngab!",
+        });
+      }
+
+      // Cek koin
+      if (user.coin <= 0) {
+        return res.status(200).json({
+          action: "reply_text",
+          text: "❌ Koin lo habis buat bikin stiker! Sisa: 0. Ketik /topup dulu.",
+        });
+      }
+
+      // Potong 1 Koin di Supabase
+      await supabase
+        .from("users")
+        .update({ coin: user.coin - 1 })
+        .eq("no_wa", noWa);
+
+      // Karena bot WA library bisa konversi base64 gambar langsung jadi stiker, kita langsung balikin file-nya
+      return res.status(200).json({
+        action: "send_sticker",
+        base64: media,
+      });
     }
 
     // 6. HELP
     if (pesan === "/help") {
       return res.status(200).json({
         action: "reply_text",
-        text: `👋 Hai, ${user.name}!\n\nKetik /list buat ngecek list stiker yang ada.\nKetik /saldo buat ngecek saldo.\nKetik /topup buat isi ulang koin.\nKetik /help buat ngecek daftar perintah.`,
+        text: `👋 Hai, ${noWa}!\n\nKetik /list buat ngecek list stiker yang ada.\n Ketik !nama stiker buat ngambil stiker.\nKetik /saldo buat ngecek saldo.\nKetik /topup buat isi ulang koin.\nKetik /help buat ngecek daftar perintah.`,
       });
     }
 
@@ -182,7 +280,7 @@ export default async function handler(
     ) {
       return res.status(200).json({
         action: "reply_text",
-        text: `Halo, ${user.name}!\n\nKetik /list buat ngecek list stiker yang ada.\nKetik /saldo buat ngecek saldo.\nKetik /topup buat isi ulang koin.\nKetik /help buat ngecek daftar perintah.`,
+        text: `Halo, ${noWa}!\n\nKetik /list buat ngecek list stiker yang ada.\nKetik /saldo buat ngecek saldo.\nKetik /topup buat isi ulang koin.\nKetik /help buat ngecek daftar perintah.`,
       });
     }
 
