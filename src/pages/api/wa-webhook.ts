@@ -68,7 +68,7 @@ export default async function handler(
         .single();
       user = newUser;
 
-      if (pesan === "halo" || pesan === "p") {
+      if (pesan === "halo" || pesan === "p" || pesan === "test") {
         return res.status(200).json({
           action: "reply_text",
           text: `🎉 Selamat datang! Lo dapet 3 KOIN GRATIS buat nyobain bot ini.\n\nKetik /help buat ngecek daftar perintah.`,
