@@ -82,33 +82,56 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
             });
         }
 
-        // 3. FITUR PANGGIL STIKER (POTONG KOIN)
-        const { data: sticker } = await supabase.from('stickers').select('filename').eq('keyword', pesan).single();
-
-        if (sticker) {
-            if (user.coin <= 0) {
-                return res.status(200).json({
-                    action: 'reply_text',
-                    text: `❌ Koin lo habis, ngab! Sisa koin: 0.\nKetik /topup buat isi ulang dan dapetin stiker lagi.`
-                });
-            }
-
-            // Potong koin
-            await supabase.from('users').update({ coin: user.coin - 1 }).eq('no_wa', noWa);
-
-            // Ambil file dari R2 Cloudflare
-            const r2Res = await s3.send(new GetObjectCommand({ Bucket: process.env.R2_BUCKET_NAME!, Key: sticker.filename }));
-            
-            // Konversi response S3 ke Base64 (TypeScript aman)
-            const byteArray = await r2Res.Body?.transformToByteArray();
-            if (!byteArray) throw new Error("Gagal mengambil file dari R2");
-            
-            const base64Data = Buffer.from(byteArray).toString('base64');
-
+        // 3. FITUR CEK SALDO
+        if (pesan === '/saldo') {
             return res.status(200).json({
-                action: 'send_sticker',
-                base64: base64Data
+                action: 'reply_text',
+                text: `💰 Sisa Koin lo saat ini: *${user.coin} Koin*\n\n(1 Koin = 1 Stiker). Ketik /topup jika koin habis.`
             });
+        }
+
+        // 4. FITUR CEK LIST STIKER
+        if (pesan === '/list') {
+            const { data } = await supabase.from('stickers').select('keyword');
+            const list = data?.map(s => `- !${s.keyword}`).join('\n') || 'Belum ada stiker.';
+            
+            return res.status(200).json({
+                action: 'reply_text',
+                text: `*Katalog Stiker VVIP:*\n\n${list}\n\nKetik sesuai nama di atas (pakai tanda seru) buat ngambil stikernya.`
+            });
+        }
+
+        // 5. FITUR PANGGIL STIKER (MENGGUNAKAN PREFIX !)
+        if (pesan.startsWith('!')) {
+            const keyword = pesan.substring(1).trim(); // Menghilangkan tanda ! dan spasi
+            
+            const { data: sticker } = await supabase.from('stickers').select('filename').eq('keyword', keyword).single();
+
+            if (sticker) {
+                if (user.coin <= 0) {
+                    return res.status(200).json({
+                        action: 'reply_text',
+                        text: `❌ Koin lo habis, ngab! Sisa koin: 0.\nKetik /topup buat isi ulang dan dapetin stiker lagi.`
+                    });
+                }
+
+                // Potong koin
+                await supabase.from('users').update({ coin: user.coin - 1 }).eq('no_wa', noWa);
+
+                // Ambil file dari R2 Cloudflare
+                const r2Res = await s3.send(new GetObjectCommand({ Bucket: process.env.R2_BUCKET_NAME!, Key: sticker.filename }));
+                const byteArray = await r2Res.Body?.transformToByteArray();
+                if (!byteArray) throw new Error("Gagal mengambil file");
+                
+                const base64Data = Buffer.from(byteArray).toString('base64');
+
+                return res.status(200).json({
+                    action: 'send_sticker',
+                    base64: base64Data
+                });
+            } else {
+                 return res.status(200).json({ action: 'reply_text', text: `❌ Stiker "!${keyword}" nggak ketemu di database. Ketik /list buat ngecek.` });
+            }
         }
 
         return res.status(200).json({ action: 'ignore' });
