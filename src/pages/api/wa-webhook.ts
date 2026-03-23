@@ -82,7 +82,7 @@ export default async function handler(
       if (noWa !== ADMIN_NUMBER1 || noWa !== ADMIN_NUMBER2) {
         return res.status(200).json({
           action: "reply_text",
-          text: "⛔ Akses Ditolak: Fitur ini cuma buat Owner bot!",
+          text: "⛔ Akses Ditolak: Fitur ini cuma buat Owner bot! ini no wa lu: " + noWa,
         });
       }
 
