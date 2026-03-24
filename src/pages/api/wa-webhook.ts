@@ -32,6 +32,7 @@ const snap = new midtransClient.Snap({
 // Interface untuk request body dari Railway
 interface WebhookBody {
   from: string;
+  noWa: string;
   pesan: string;
   media?: string;
   mediaType?: string;
@@ -43,14 +44,14 @@ export default async function handler(
 ) {
   if (req.method !== "POST") return res.status(405).end();
 
-  const { from, pesan, media, mediaType } = req.body as WebhookBody;
+  const { from, noWa, pesan, media, mediaType } = req.body as WebhookBody;
   const ADMIN_NUMBER1 = process.env.ADMIN_NUMBER1;
   const ADMIN_NUMBER2 = process.env.ADMIN_NUMBER2;
 
   // Kalau body kosong, langsung return biar gak error
   if (!from || !pesan) return res.status(400).json({ error: "Bad Request" });
 
-  const noWa = from.replace("@c.us", "");
+  // const noWa = from.replace("@c.us", "");
 
   try {
     // 1. CEK ATAU BUAT USER BARU (FREE TRIAL)
